@@ -27,12 +27,18 @@ clean = "bash scripts/00-clean.sh"
 
 scratch-init = { cmd = "bash scripts/10-scratch-init.sh", depends-on = ["clean"] }
 
-build-zeromq = { cmd = "bash scripts/20-build-zeromq.sh", depends-on = ["scratch-init"] }
+# Building zeromq@5 against the *host* Node's V8 (>=21) is a known dead end --
+# zeromq/zeromq.js#592, closed wontfix. So: fetch sources only, don't compile yet.
+install-no-build = { cmd = "bash scripts/20-install-no-build.sh", depends-on = ["scratch-init"] }
 
-smoke-test-host = { cmd = "bash scripts/30-smoke-test-host.sh", depends-on = ["build-zeromq"] }
+rebuild-for-electron = { cmd = "bash scripts/40-rebuild-for-electron.sh", depends-on = ["install-no-build"] }
 
-rebuild-for-electron = { cmd = "bash scripts/40-rebuild-for-electron.sh", depends-on = ["smoke-test-host"] }
+install-electron-runtime = { cmd = "bash scripts/45-install-electron-runtime.sh", depends-on = ["rebuild-for-electron"] }
 
-smoke-test-electron = { cmd = "bash scripts/50-smoke-test-electron.sh", depends-on = ["rebuild-for-electron"] }
+smoke-test-electron = { cmd = "bash scripts/50-smoke-test-electron.sh", depends-on = ["install-electron-runtime"] }
+
+# Optional / diagnostic only. Expected to fail on Node >=21 -- kept for reference,
+# not part of the critical path.
+smoke-test-host = { cmd = "bash scripts/30-smoke-test-host.sh", depends-on = ["install-no-build"] }
 
 all = { depends-on = ["smoke-test-electron"] }

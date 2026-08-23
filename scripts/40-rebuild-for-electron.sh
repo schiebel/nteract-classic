@@ -2,12 +2,12 @@
 set -euo pipefail
 cd .scratch
 
-: "${TARGET_ELECTRON_VERSION:?set in pixi.toml [activation.env]}"
-: "${TARGET_ARCH:?set in pixi.toml [activation.env]}"
+: "${TARGET_ELECTRON_VERSION:?}"
+: "${TARGET_ARCH:?}"
 
 echo "== rebuilding zeromq's native addon against Electron ${TARGET_ELECTRON_VERSION} (${TARGET_ARCH}) =="
-echo "   Electron's bundled V8 is not guaranteed ABI-identical to upstream Node"
-echo "   at the same version number -- this is the real test."
+echo "   Electron ${TARGET_ELECTRON_VERSION} bundles a ~2021 V8, predating the"
+echo "   GetInternalField()->Local<Data> change that just broke the host build."
 
 npx --yes @electron/rebuild \
   -v "${TARGET_ELECTRON_VERSION}" \
@@ -17,7 +17,6 @@ npx --yes @electron/rebuild \
   -m .
 
 echo ""
-echo "== pulling the matching Electron binary itself, needed for step 5 =="
-if [ ! -d node_modules/electron ]; then
-  npm install --no-save "electron@${TARGET_ELECTRON_VERSION}"
-fi
+test -f node_modules/zeromq/build/Release/zmq.node && \
+  echo "OK: zmq.node built against Electron ${TARGET_ELECTRON_VERSION}" || \
+  { echo "FAIL -- see scripts/41-rebuild-for-electron-manual.sh for the manual fallback"; exit 1; }

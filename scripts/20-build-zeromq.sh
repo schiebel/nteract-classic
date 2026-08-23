@@ -2,15 +2,12 @@
 set -euo pipefail
 cd .scratch
 
-echo "== [1/2] yarn install, forcing a from-source build =="
-echo "   No darwin-arm64 prebuilt binaries were ever published for zeromq@5.2.0"
-echo "   (checked the package's actual GitHub release assets) -- so this always"
-echo "   falls through to: ./configure && make (libzmq 4.2.2) && node-gyp rebuild"
-export npm_config_build_from_source=true
-yarn install --ignore-engines
+echo "== yarn install --ignore-scripts =="
+echo "   Skipping the automatic build: compiling zeromq@5 against the host"
+echo "   Node's V8 (>=21) always fails -- zeromq/zeromq.js#592, closed wontfix."
+echo "   libzmq itself is plain C with zero V8/Node dependency, so this isn't"
+echo "   a risk -- we already proved it compiles clean. The only real remaining"
+echo "   question is the addon-vs-Electron-headers step, done explicitly next."
+yarn install --ignore-scripts --ignore-engines
 
-echo ""
-echo "== [2/2] confirming the build artifact exists =="
-test -f node_modules/zeromq/build/Release/zmq.node && \
-  echo "OK: node_modules/zeromq/build/Release/zmq.node built" || \
-  { echo "FAIL: zmq.node was not produced"; exit 1; }
+test -d node_modules/zeromq && echo "OK: zeromq source present, not yet built"
