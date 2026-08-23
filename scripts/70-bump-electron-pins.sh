@@ -19,11 +19,13 @@ edits = [
 for rel, old, new in edits:
     p = pathlib.Path(rel)
     text = p.read_text()
-    if old not in text:
-        print(f"SKIP {rel}: expected string not found -- diverged, check manually")
-        continue
-    p.write_text(text.replace(old, new, 1))
-    print(f"OK   {rel}: {old} -> {new}")
+    if new in text:
+        print(f"OK   {rel}: already at {target} (skipping, idempotent)")
+    elif old in text:
+        p.write_text(text.replace(old, new, 1))
+        print(f"OK   {rel}: {old} -> {new}")
+    else:
+        print(f"SKIP {rel}: neither old nor target string found -- genuinely diverged, check manually")
 PYEOF
 
 echo ""
@@ -32,17 +34,23 @@ python3 - <<'PYEOF'
 import pathlib
 p = pathlib.Path("applications/desktop/package.json")
 text = p.read_text()
-anchor = '"jmp": "^2.0.0",'
-if anchor not in text:
-    print("SKIP: anchor line for jmp not found -- add @electron/remote by hand")
+if '"@electron/remote"' in text:
+    print("OK: @electron/remote already present (skipping, idempotent)")
 else:
-    text = text.replace(anchor, '"@electron/remote": "^2.0.8",\n    ' + anchor, 1)
-    p.write_text(text)
-    print("OK: added @electron/remote ^2.0.8")
+    anchor = '"jmp": "^2.0.0",'
+    if anchor not in text:
+        print("SKIP: anchor line for jmp not found -- add @electron/remote by hand")
+    else:
+        text = text.replace(anchor, '"@electron/remote": "^2.0.8",\n    ' + anchor, 1)
+        p.write_text(text)
+        print("OK: added @electron/remote ^2.0.8")
 PYEOF
 
 echo ""
-echo "== regenerating the lockfile (surfaces dependency-resolution breakage early) =="
+echo "== regenerating the lockfile ONLY -- deferring all native compilation to =="
+echo "== the dedicated rebuild-native-deps stage (piece 90), same reasoning as =="
+echo "== the zeromq scratch probe: the project's own bundled node-gyp is a stale"
+echo "== 2020-era version that crashes under Node 22 regardless of Electron/arch."
 cd applications/desktop
-yarn install --ignore-engines
-echo "OK: yarn install succeeded against the bumped pins"
+yarn install --ignore-engines --ignore-scripts
+echo "OK: yarn install succeeded (sources fetched, nothing compiled yet)"
