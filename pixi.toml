@@ -1,0 +1,38 @@
+[project]
+name = "nteract-0.28-arm64"
+version = "0.1.0"
+description = "Toolchain + staged zeromq native-module verification for reviving nteract 0.28 on Apple Silicon"
+channels = ["conda-forge"]
+platforms = ["osx-arm64"]
+
+[dependencies]
+nodejs = "22.*"        # @electron/rebuild 4.x requires Node >=22.12 to *run*; unrelated to the target Electron/Node ABI, which is set separately below
+yarn = "1.*"
+python = "3.11.*"
+cmake = "*"
+make = "*"
+pkg-config = "*"
+clang = "*"
+clangxx = "*"
+git = "*"
+
+[activation.env]
+CC = "clang"
+CXX = "clang++"
+TARGET_ELECTRON_VERSION = "13.6.9"   # revisit once the real Electron 7->13 bump lands
+TARGET_ARCH = "arm64"
+
+[tasks]
+clean = "bash scripts/00-clean.sh"
+
+scratch-init = { cmd = "bash scripts/10-scratch-init.sh", depends-on = ["clean"] }
+
+build-zeromq = { cmd = "bash scripts/20-build-zeromq.sh", depends-on = ["scratch-init"] }
+
+smoke-test-host = { cmd = "bash scripts/30-smoke-test-host.sh", depends-on = ["build-zeromq"] }
+
+rebuild-for-electron = { cmd = "bash scripts/40-rebuild-for-electron.sh", depends-on = ["smoke-test-host"] }
+
+smoke-test-electron = { cmd = "bash scripts/50-smoke-test-electron.sh", depends-on = ["rebuild-for-electron"] }
+
+all = { depends-on = ["smoke-test-electron"] }
