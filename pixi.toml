@@ -12,6 +12,18 @@ TARGET_ELECTRON_VERSION = "13.6.9"
 TARGET_ARCH = "arm64"
 REPO_DIR = "nteract-0.28"          # now a subdirectory of this project, not a sibling guess
 
+[dependencies]
+nodejs = "22.*"
+yarn = "1.*"
+python = "3.11.*"
+cmake = "*"
+make = "*"
+pkg-config = "*"
+clang = "*"
+clangxx = "*"
+git = "*"
+coreutils = "*"
+
 [tasks]
 
 clean = "bash scripts/00-clean.sh"
