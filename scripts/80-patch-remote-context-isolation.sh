@@ -9,8 +9,11 @@ import pathlib
 def patch(rel, old, new, label):
     p = pathlib.Path(rel)
     text = p.read_text()
+    if new in text:
+        print(f"OK   {rel} ({label}): already patched (skipping, idempotent)")
+        return
     if old not in text:
-        print(f"SKIP {rel} ({label}): expected text not found -- check manually")
+        print(f"SKIP {rel} ({label}): neither old nor new text found -- genuinely diverged, check manually")
         return
     p.write_text(text.replace(old, new, 1))
     print(f"OK   {rel}: {label}")

@@ -10,7 +10,7 @@ CC = "clang"
 CXX = "clang++"
 TARGET_ELECTRON_VERSION = "13.6.9"
 TARGET_ARCH = "arm64"
-REPO_DIR = "nteract-0.28"          # now a subdirectory of this project, not a sibling guess
+REPO_DIR = "nteract-0.28"
 
 [dependencies]
 nodejs = "22.*"
@@ -23,28 +23,12 @@ clang = "*"
 clangxx = "*"
 git = "*"
 coreutils = "*"
+ninja = "*"
+zeromq = "*"          # conda-forge libzmq -- for ZMQ_SHARED=true, sidesteps zeromq6's broken vcpkg pin
 
 [tasks]
 
-clean = "bash scripts/00-clean.sh"
-
-scratch-init = { cmd = "bash scripts/10-scratch-init.sh", depends-on = ["clean"] }
-
-# Building zeromq@5 against the *host* Node's V8 (>=21) is a known dead end --
-# zeromq/zeromq.js#592, closed wontfix. So: fetch sources only, don't compile yet.
-install-no-build = { cmd = "bash scripts/20-install-no-build.sh", depends-on = ["scratch-init"] }
-
-rebuild-for-electron = { cmd = "bash scripts/40-rebuild-for-electron.sh", depends-on = ["install-no-build"] }
-
-install-electron-runtime = { cmd = "bash scripts/45-install-electron-runtime.sh", depends-on = ["rebuild-for-electron"] }
-
-smoke-test-electron = { cmd = "bash scripts/50-smoke-test-electron.sh", depends-on = ["install-electron-runtime"] }
-
-# Optional / diagnostic only. Expected to fail on Node >=21 -- kept for reference,
-# not part of the critical path.
-smoke-test-host = { cmd = "bash scripts/30-smoke-test-host.sh", depends-on = ["install-no-build"] }
-
-all = { depends-on = ["smoke-test-electron"] }
+# ---- Electron 7 -> 13 bump: checkout, recon, source patches ----
 
 checkout = "bash scripts/05-checkout.sh"
 
@@ -54,10 +38,55 @@ bump-electron-pins = { cmd = "bash scripts/70-bump-electron-pins.sh", depends-on
 
 patch-remote-context-isolation = { cmd = "bash scripts/80-patch-remote-context-isolation.sh", depends-on = ["bump-electron-pins"] }
 
-rebuild-native-deps = { cmd = "bash scripts/90-rebuild-native-deps.sh", depends-on = ["patch-remote-context-isolation"] }
+patch-remote-imports = { cmd = "bash scripts/85-patch-remote-imports.sh", depends-on = ["patch-remote-context-isolation"] }
 
-webpack-build = { cmd = "bash scripts/95-webpack-build.sh", depends-on = ["rebuild-native-deps"] }
+add-diagnostic-logging = { cmd = "bash scripts/98-add-diagnostic-logging.sh", depends-on = ["patch-remote-imports"] }
+
+# ---- zeromq6/jmp integration (real app) ----
+# Replaces zeromq5 entirely -- zeromq5's nan-based addon can't load in an
+# Electron renderer at all (issue #18397); zeromq6/N-API can, proven below.
+
+add-zeromq6 = { cmd = "bash scripts/86-add-zeromq6.sh", depends-on = ["add-diagnostic-logging"] }
+
+patch-jmp = { cmd = "bash scripts/87-patch-jmp.sh", depends-on = ["add-zeromq6"] }
+
+build-zeromq6 = { cmd = "bash scripts/88-build-zeromq6.sh", depends-on = ["patch-jmp"] }
+
+# ---- runtime + build ----
+
+install-electron-runtime-app = { cmd = "bash scripts/92-install-electron-runtime.sh", depends-on = ["build-zeromq6"] }
+
+webpack-build = { cmd = "bash scripts/95-webpack-build.sh", depends-on = ["install-electron-runtime-app"] }
+
+# ---- boot / debug ----
+
+boot-debug = { cmd = "bash scripts/99b-boot-debug.sh", depends-on = ["webpack-build"] }
 
 boot-smoke-test = { cmd = "bash scripts/99-boot-smoke-test.sh", depends-on = ["webpack-build"] }
 
 bump-all = { depends-on = ["boot-smoke-test"] }
+
+# ---- standalone diagnostics (kept -- cheap, reusable if similar symptoms recur) ----
+
+test-shellenv = "bash scripts/97-test-shellenv.sh"
+
+# ---- zeromq6/jmp scratch probe (kept -- fast isolated regression check,
+#      independent of the full Electron-bump chain above) ----
+
+clean-v6 = "bash scripts/v6-00-clean.sh"
+
+scratch-v6-init = { cmd = "bash scripts/v6-10-scratch-init.sh", depends-on = ["clean-v6"] }
+
+build-v6-host = { cmd = "bash scripts/v6-20-build-host.sh", depends-on = ["scratch-v6-init"] }
+
+smoke-test-v6-host = { cmd = "bash scripts/v6-30-smoke-test-host.sh", depends-on = ["build-v6-host"] }
+
+smoke-test-v6-electron-renderer = { cmd = "bash scripts/v6-40-smoke-test-electron-renderer.sh", depends-on = ["smoke-test-v6-host"] }
+
+add-jmp-v6 = { cmd = "bash scripts/v6-50-add-jmp.sh", depends-on = ["smoke-test-v6-electron-renderer"] }
+
+patch-jmp-v6 = { cmd = "bash scripts/v6-60-patch-jmp.sh", depends-on = ["add-jmp-v6"] }
+
+smoke-test-jmp-v6-host = { cmd = "bash scripts/v6-70-smoke-test-jmp-host.sh", depends-on = ["patch-jmp-v6"] }
+
+smoke-test-jmp-v6-electron-renderer = { cmd = "bash scripts/v6-80-smoke-test-jmp-electron-renderer.sh", depends-on = ["smoke-test-jmp-v6-host"] }
