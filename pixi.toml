@@ -69,6 +69,10 @@ boot-smoke-test = { cmd = "bash scripts/99-boot-smoke-test.sh", depends-on = ["w
 # the main window (index.html) or splash (splash.html). Ctrl+C when done.
 boot-debug = { cmd = "bash scripts/99b-boot-debug.sh", depends-on = ["webpack-build"] }
 
+# Build only, no launch -- useful while iterating on a fix without a GUI
+# window popping up (and possibly crashing) on every single run.
+build = { depends-on = ["webpack-build"] }
+
 # Full pipeline, start to finish: checkout through a quick boot check.
 build-all = { depends-on = ["boot-smoke-test"] }
 

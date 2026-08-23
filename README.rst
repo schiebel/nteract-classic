@@ -1,11 +1,18 @@
-====================================
-nteract 0.28 on Apple Silicon
-====================================
+====================
+nteract-classic
+====================
+
+    nteract's classic Jupyter kernel/protocol desktop client, revived and
+    kept building on current platforms.
+
+**Current status:** verified working on Apple Silicon macOS (``osx-arm64``)
+only. See `Known limitations / next steps`_ for a Linux portability
+assessment.
 
 This repository is a `pixi <https://pixi.sh>`_-managed build harness that
 revives `nteract <https://nteract.io>`_ ``0.28.0`` -- the last version of
 nteract's Electron desktop app built on the classic Jupyter kernel/messaging
-protocol -- as a native ``arm64`` application on Apple Silicon Macs.
+protocol -- as a natively-built application on a modern toolchain.
 
 Why
 ===
@@ -52,7 +59,9 @@ Electron's built-in ``remote`` module has been off by default
 in Electron 14. nteract ``0.28`` used it in **seven** places -- one
 ``require("electron").remote`` (``auth.ts``) and six ES-style
 ``import { remote } from "electron"`` (which a naive grep for the
-``require()`` form completely misses -- a real gap discovered mid-project).
+``require()`` form completely misses -- a real gap discovered mid-project;
+``pixi run inventory`` checks for both forms now, see the task reference
+below).
 
 All seven were migrated to the ``@electron/remote`` polyfill package. One of
 those seven (``by-menu/file.tsx``) turned out to be loaded in **both** the
@@ -68,6 +77,25 @@ noting it was "to be removed in electron@11." That line was read at first as
 dead code to delete. It wasn't: Electron 11 didn't just deprecate the
 *flag*, it made the *behavior it used to disable* permanent and mandatory
 (see zeromq migration, below, for why that mattered).
+
+.. note::
+
+   **A lesson from getting this patch itself wrong once already:**
+   ``scripts/85-patch-remote-imports.sh`` was originally written as a
+   two-stage transform (pristine import -> intermediate
+   ``import * as remote from "@electron/remote"`` -> final process-type
+   guard), because the guard requirement was discovered *after* the first
+   version had already been written and applied. The corrected version only
+   knew how to upgrade the intermediate form -- it had no path from a
+   genuinely pristine checkout straight to the final guarded form. The first
+   time ``nteract-0.28`` ended up pristine again on this specific patch, the
+   script silently ``SKIP``-ped all six files instead of patching them, and
+   the app crashed with the exact original error. The script now transforms
+   pristine source directly to the final form in one step -- the general
+   lesson being: an idempotent patch script needs a direct path from
+   *any* prior state (especially the true starting state) to the desired
+   end state, not just a chain of upgrades between states it happened to
+   pass through during development.
 
 3. ``contextIsolation: false``
 -------------------------------
@@ -94,7 +122,9 @@ load non-context-aware native modules in a renderer process at all**
 (`electron/electron#18397
 <https://github.com/electron/electron/issues/18397>`_), and nteract loads
 ``zeromq`` directly in the renderer. There is no flag or workaround for
-this in any Electron 11+; it is a hard, permanent wall.
+this in any Electron 11+; it is a hard, permanent wall, and it is **not**
+architecture-specific -- it applies to any modern Electron on any
+platform.
 
 Separately, and independently: ``zeromq@5`` also cannot be *compiled*
 against Node >= 21's V8 headers at all, due to a V8 embedder API change
@@ -112,7 +142,7 @@ incompatible with a modern Electron renderer, for reasons with no
 workaround. The fix is ``zeromq@6``, which uses ``node-addon-api`` (N-API)
 instead of ``nan`` -- context-aware by construction, so the renderer
 restriction above does not apply to it at all. This was verified directly,
-not assumed: see the "regression probe" section below.
+not assumed: see the regression probe tasks in the task reference below.
 
 ``jmp`` itself has not been updated to zeromq 6's API (a completely
 different shape -- class-per-socket-type instead of a generic
@@ -154,6 +184,7 @@ Building zeromq 6 itself required three more independent fixes, all in
   then reaches clang literally as ``-mmacosx-version-min=OFF``. ``11.0``
   (Big Sur) is used as an explicit override -- also a deliberately correct
   floor, since no Apple Silicon Mac ever shipped with an earlier macOS.
+  (This specific fix is macOS-only and would not apply on Linux.)
 - ``build_from_source=true`` -- forces the from-source path rather than
   attempting (and failing) to fetch a prebuilt binary.
 
@@ -178,7 +209,8 @@ Prerequisites
 =============
 
 - `pixi <https://pixi.sh>`_ installed
-- Apple Silicon Mac (this ``pixi.toml`` targets ``osx-arm64`` only)
+- Apple Silicon Mac (this ``pixi.toml`` currently targets ``osx-arm64``
+  only -- see `Known limitations / next steps`_ for Linux)
 
 Quick start
 ===========
@@ -186,14 +218,22 @@ Quick start
 .. code-block:: bash
 
     pixi install
-    pixi run build-all       # checkout through a quick boot check
+    pixi run build           # checkout through webpack build, no GUI launch
     pixi run boot-debug      # launch interactively, with DevTools access
 
 Everything is also runnable one task at a time -- see the task reference
-below. Because each pixi task only depends on (and reruns) what's actually
-upstream of it, running a single later task will pull in and rerun anything
-it depends on that hasn't already succeeded; already-applied source patches
-detect this and skip themselves rather than reapplying.
+below. **Important to understand how this actually works:** pixi itself has
+no notion of a task having "already succeeded." Since none of these tasks
+declare ``inputs``/``outputs``, running *any* task always re-walks and
+reruns its **entire** dependency chain from ``checkout`` onward, every
+single time. What makes this cheap in practice is that each *script*
+checks for its own prior application and skips itself when appropriate
+(printed as ``OK ... already patched (skipping, idempotent)``) -- the
+idempotency lives in the scripts, not in pixi's task graph. Keep this in
+mind if you ever write a new patch script: it needs to handle being run
+against a genuinely pristine checkout correctly, not just against whatever
+intermediate state existed while you were developing it (see the note in
+`2. @electron/remote migration`_ above for a case where this went wrong).
 
 How to debug it
 ================
@@ -268,6 +308,36 @@ probe-test-jmp-renderer``, or any earlier probe step) reproduces the same
 layer in complete isolation from the rest of the app -- much faster to
 iterate on than the full pipeline.
 
+Gotchas learned the hard way
+================================
+
+A handful of sharp edges hit more than once while building this, worth
+knowing about before they cost you the same debugging cycle they cost here:
+
+- **``yarn install`` trusts an internal integrity marker, not real file
+  state.** If you manually delete something under ``node_modules`` and
+  rerun ``yarn install``, it can report ``success Already up-to-date.``
+  without noticing anything is missing. Use ``--check-files`` to force a
+  real check whenever you've hand-modified ``node_modules``.
+- **``npm install <pkg>``, even with ``--no-save``, reconciles the *whole*
+  dependency tree against every ``package.json`` in the project** -- not
+  just the package you asked for. This silently re-triggered other
+  packages' broken native builds twice in this project (``sharp``, and a
+  nested ``zeromq@5`` inside ``jmp`` that had been deliberately removed).
+  Prefer ``yarn install --ignore-scripts`` for anything meant to be scoped.
+- **npm's default resolver is stricter than yarn v1's.** A pre-existing
+  peer-dependency conflict in this project's own ``devDependencies``
+  (``@typescript-eslint/eslint-plugin`` vs. ``parser``) has always been a
+  mere warning under yarn, but hard-fails under npm's ``ERESOLVE``
+  algorithm. Any install step here uses yarn for exactly this reason.
+- **An idempotent patch script needs a direct path from *any* prior
+  state to the desired end state** -- not a chain of upgrades between
+  states it happened to pass through during development. See the note in
+  `2. @electron/remote migration`_ above.
+- **Chromium refuses to fetch sourcemaps over ``file://``.** A
+  ``DevTools failed to load source map`` console warning is routine noise
+  in this app, not a sign anything failed to load.
+
 Pixi task reference
 ======================
 
@@ -284,13 +354,13 @@ Run in this order; each depends on the previous.
    * - ``checkout``
      - Clones ``nteract/archived-desktop-app`` at tag ``v0.28.0`` into ``nteract-0.28/`` (idempotent -- skips if already present, and warns if the checked-out tag doesn't match).
    * - ``inventory``
-     - Read-only recon: confirms the checkout's Electron pins, ``remote`` usage, and other assumptions this pipeline depends on still hold, before anything is touched.
+     - Read-only recon: confirms the checkout's Electron pins, ``remote`` usage (both the CommonJS ``require()`` form and the ES ``import`` form), and other assumptions this pipeline depends on still hold, before anything is touched.
    * - ``bump-electron-pins``
      - Bumps the three Electron version pins to ``13.6.9``, adds ``@electron/remote`` as a dependency, regenerates the lockfile (fetch-only, ``--ignore-scripts``).
    * - ``patch-remote-context-isolation``
      - Patches ``main/index.ts`` (drops ``allowRendererProcessReuse``, adds ``@electron/remote/main`` init), ``launch.ts`` and ``auth.ts`` (``contextIsolation: false`` + remote ``enable()``).
    * - ``patch-remote-imports``
-     - Patches the six ES-import ``remote`` usages found via broader recon (see "What was changed" above) with the process-type guard.
+     - Patches the six ES-import ``remote`` usages, pristine source directly to the final process-type-guarded form in one step (see the gotchas section above for why it's written this way).
    * - ``add-diagnostic-logging``
      - Instruments the splash-readiness-gate observables in ``main/index.ts`` with ``DIAG:`` log lines (see "How to debug it" above).
    * - ``add-zeromq6``
@@ -312,12 +382,14 @@ Launch / debug
 
    * - Task
      - What it does
+   * - ``build``
+     - The full pipeline through ``webpack-build``, with **no GUI launch** -- use this while iterating on a fix, to confirm it builds without a window popping up (and possibly crashing) on every run.
    * - ``boot-smoke-test``
      - Launches the app, runs 25s, auto-terminates. Quick pass/fail check, not for active debugging.
    * - ``boot-debug``
      - Launches with remote debugging enabled, no auto-kill. Use this for anything beyond "does it start."
    * - ``build-all``
-     - The whole pipeline above, through ``boot-smoke-test``.
+     - The whole pipeline above, through ``boot-smoke-test`` -- i.e. ``build`` plus a launch. Note this means ``build-all`` *does* pop up the GUI; use ``build`` instead if you don't want that yet.
 
 Standalone diagnostics
 --------------------------
@@ -371,9 +443,9 @@ filenames. The files under ``scripts/`` retain the numeric prefixes they
 were given during development, which reflect the order pieces were
 *discovered* (e.g. ``85-patch-remote-imports.sh`` was written after
 ``98-add-diagnostic-logging.sh``, not before), not the order they now run
-in. They were deliberately left as-is during this cleanup rather than
-renumbered, to avoid risking a transcription error in a pipeline that took
-a great deal of iteration to get right.
+in. They were deliberately left as-is during a naming cleanup pass rather
+than renumbered, to avoid risking a transcription error in a pipeline that
+took a great deal of iteration to get right.
 
 Known limitations / next steps
 ==================================
@@ -387,3 +459,19 @@ Known limitations / next steps
   been tested with a real kernel on the other end.
 - No ``electron-builder`` packaging into a distributable ``.app`` has been
   attempted yet -- everything so far runs via ``electron .`` in dev mode.
+- **Linux portability has been assessed but not attempted.** Most of the
+  work in this repo is Electron-*version* specific rather than
+  architecture-specific, and should carry over unchanged: the entire
+  ``@electron/remote``/``contextIsolation`` migration, and -- notably --
+  the whole zeromq5 -> 6 migration, since zeromq5's fatal flaw (a
+  non-context-aware native module forbidden in a renderer once process
+  reuse became mandatory) applies to *any* modern Electron, not just
+  arm64 builds. Some macOS-specific fixes (the
+  ``MACOSX_DEPLOYMENT_TARGET`` CMake bug, the ``coreutils``/BSD-vs-GNU
+  workarounds) would simply not be needed on Linux. Genuinely untested:
+  whether zeromq6's vcpkg baseline-pin bug reproduces on Linux (suspected
+  yes, since it's a vcpkg tooling-drift issue rather than an OS-specific
+  one -- ``zmq_shared=true`` should route around it regardless), and
+  whether the target Linux environment has the GTK/X11/NSS system
+  libraries Electron needs to actually launch a GUI, which was never a
+  concern on macOS and has not been checked here at all.
