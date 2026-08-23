@@ -1,28 +1,19 @@
-[project]
+[workspace]
 name = "nteract-0.28-arm64"
 version = "0.1.0"
-description = "Toolchain + staged zeromq native-module verification for reviving nteract 0.28 on Apple Silicon"
+description = "Toolchain + staged verification for reviving nteract 0.28 on Apple Silicon"
 channels = ["conda-forge"]
 platforms = ["osx-arm64"]
-
-[dependencies]
-nodejs = "22.*"        # @electron/rebuild 4.x requires Node >=22.12 to *run*; unrelated to the target Electron/Node ABI, which is set separately below
-yarn = "1.*"
-python = "3.11.*"
-cmake = "*"
-make = "*"
-pkg-config = "*"
-clang = "*"
-clangxx = "*"
-git = "*"
 
 [activation.env]
 CC = "clang"
 CXX = "clang++"
-TARGET_ELECTRON_VERSION = "13.6.9"   # revisit once the real Electron 7->13 bump lands
+TARGET_ELECTRON_VERSION = "13.6.9"
 TARGET_ARCH = "arm64"
+REPO_DIR = "nteract-0.28"          # now a subdirectory of this project, not a sibling guess
 
 [tasks]
+
 clean = "bash scripts/00-clean.sh"
 
 scratch-init = { cmd = "bash scripts/10-scratch-init.sh", depends-on = ["clean"] }
@@ -42,3 +33,19 @@ smoke-test-electron = { cmd = "bash scripts/50-smoke-test-electron.sh", depends-
 smoke-test-host = { cmd = "bash scripts/30-smoke-test-host.sh", depends-on = ["install-no-build"] }
 
 all = { depends-on = ["smoke-test-electron"] }
+
+checkout = "bash scripts/05-checkout.sh"
+
+inventory = { cmd = "bash scripts/60-inventory.sh", depends-on = ["checkout"] }
+
+bump-electron-pins = { cmd = "bash scripts/70-bump-electron-pins.sh", depends-on = ["inventory"] }
+
+patch-remote-context-isolation = { cmd = "bash scripts/80-patch-remote-context-isolation.sh", depends-on = ["bump-electron-pins"] }
+
+rebuild-native-deps = { cmd = "bash scripts/90-rebuild-native-deps.sh", depends-on = ["patch-remote-context-isolation"] }
+
+webpack-build = { cmd = "bash scripts/95-webpack-build.sh", depends-on = ["rebuild-native-deps"] }
+
+boot-smoke-test = { cmd = "bash scripts/99-boot-smoke-test.sh", depends-on = ["webpack-build"] }
+
+bump-all = { depends-on = ["boot-smoke-test"] }
