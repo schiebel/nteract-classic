@@ -22,7 +22,7 @@ new runtime engine called ``runtimed``, and no longer talks to Jupyter
 kernels the traditional way. nteract ``0.28`` is the last version that does,
 which makes it useful as a lightweight desktop client for testing Jupyter
 kernels directly -- including remote kernels launched via `sshpyk
-<https://github.com/nteract/sshpyk>`_.
+<https://github.com/casangi/sshpyk>`_.
 
 The problem: nteract ``0.28`` was built against **Electron 7**, which
 predates Apple Silicon support entirely (Electron added ``arm64`` macOS
@@ -235,6 +235,97 @@ against a genuinely pristine checkout correctly, not just against whatever
 intermediate state existed while you were developing it (see the note in
 `2. @electron/remote migration`_ above for a case where this went wrong).
 
+Using nteract-classic with real kernels
+==========================================
+
+Everything above is about *building* the app. This section is about
+*using* it -- once it's running, nteract-classic is a Jupyter client like
+any other: it discovers kernels the standard way, and doesn't need to know
+anything special about where a kernel actually runs. This is intentionally
+brief; the goal is to get you started, not to replace the real
+documentation for each tool, which is linked throughout.
+
+Registering a local kernel, the standard way
+------------------------------------------------
+
+If you've used JupyterLab, classic Notebook, or VS Code's Jupyter support
+before, you very likely already have kernels registered in the standard
+per-user location (``~/Library/Jupyter/kernels`` on macOS), from whichever
+environment manager you used to install them -- conda, mamba, pip, pixi,
+whatever. nteract-classic discovers these automatically, with **no
+project-specific setup at all**: launch it normally (``pixi run
+boot-debug``, or eventually a packaged build) and they'll be in the
+Runtime menu.
+
+To register a *new* environment as a kernel, the standard, universal
+command is::
+
+    <path-to-python-in-that-env> -m pip install ipykernel   # if not already present
+    <path-to-python-in-that-env> -m ipykernel install --user \
+        --name my-env --display-name "Python (my-env)"
+
+``--user`` is what makes it a normal, permanent, globally-discoverable
+kernel -- visible to nteract-classic and every other Jupyter frontend on
+your machine. This is different from, and not a replacement for, this
+repo's own ``python-kernel-register`` task (see the task reference below):
+that one is a deliberately throwaway, fully-sandboxed kernel that exists
+only to verify this build harness works at all, isolated from your real
+Jupyter configuration on purpose. For an actual kernel you intend to use,
+register it the standard way above.
+
+More detail: `ipykernel's own installation docs
+<https://ipykernel.readthedocs.io/en/stable/>`_, and Jupyter's `kernel
+specs reference <https://jupyter-client.readthedocs.io/en/stable/kernels.html>`_.
+
+Registering a remote kernel with sshpyk
+--------------------------------------------
+
+`sshpyk <https://github.com/casangi/sshpyk>`_ (`PyPI
+<https://pypi.org/project/sshpyk/>`_) launches a real Jupyter kernel on a
+remote machine over SSH and tunnels the connection back, so it behaves
+exactly like a local kernel from any Jupyter frontend's point of view --
+including nteract-classic, without any project-specific integration work
+at all, since it just registers as a normal kernelspec. This was the
+original motivating use case for reviving nteract-classic in the first
+place.
+
+Requirements:
+
+- ``sshpyk`` installed on your local machine
+- ``ipykernel`` installed in the target Python environment on the
+  **remote** machine
+- SSH access to that remote machine, ideally via a ``Host`` entry in
+  ``~/.ssh/config`` (sshpyk supports bastion-host setups through a normal
+  SSH ``ProxyCommand``, since it just uses your regular SSH configuration)
+
+Install and register::
+
+    pip install sshpyk
+
+    python3 -m sshpyk.kernel.add \
+        --host my-remote-host \
+        --python /path/to/remote/conda/envs/my-env \
+        --display-name "My Remote Kernel"
+
+``--host`` matches a ``Host`` alias from ``~/.ssh/config``, and ``--python``
+is the *root* of the remote Python installation (i.e. the executable is
+expected at ``<path>/bin/python``), not the interpreter itself. This
+writes a standard kernelspec to the normal per-user kernel directory --
+exactly like the ``ipykernel install --user`` case above, just with
+``argv`` pointing at sshpyk's own SSH-tunneling launcher instead of a
+local Python directly.
+
+Confirm it's registered, and see everything else Jupyter can already see::
+
+    python -m sshpyk.kernel.ls -a
+
+At that point it's just another kernel in nteract-classic's Runtime menu.
+More detail: the `sshpyk PyPI page <https://pypi.org/project/sshpyk/>`_
+(full CLI reference), and its design lineage in `SSH Kernel
+<https://github.com/bernhard-42/ssh_ipykernel>`_ and `remote_ikernel
+<https://bitbucket.org/tdaff/remote_ikernel>`_ for background on the
+underlying approach.
+
 How to debug it
 ================
 
@@ -272,9 +363,8 @@ Two things worth knowing about this Console, learned the hard way:
   ``DevTools failed to load source map`` warning does not mean the
   underlying module failed to load or execute.
 - **Kernel *process* errors show up here, not in the main-process
-  terminal**, once a kernel actually launches -- ``ijavascript``/
-  ``jp-kernel`` runtime errors are piped to this console with a
-  ``>>>> Logging kernel ... <<<<`` banner.
+  terminal**, once a kernel actually launches -- kernel runtime errors are
+  piped to this console with a ``>>>> Logging kernel ... <<<<`` banner.
 
 Main-process log
 -----------------
@@ -337,6 +427,12 @@ knowing about before they cost you the same debugging cycle they cost here:
 - **Chromium refuses to fetch sourcemaps over ``file://``.** A
   ``DevTools failed to load source map`` console warning is routine noise
   in this app, not a sign anything failed to load.
+- **A pixi ``[feature]`` composes with the base ``[dependencies]`` --
+  it does not replace or isolate from them.** Giving a feature's own
+  ``python`` version constraint that differs from one already pinned in
+  base ``[dependencies]`` produces an unsatisfiable solver conflict, not a
+  clear error pointing at the mismatch. If you add a new feature/
+  environment, check what the base dependencies already pin first.
 
 Pixi task reference
 ======================
@@ -387,7 +483,9 @@ Launch / debug
    * - ``boot-smoke-test``
      - Launches the app, runs 25s, auto-terminates. Quick pass/fail check, not for active debugging.
    * - ``boot-debug``
-     - Launches with remote debugging enabled, no auto-kill. Use this for anything beyond "does it start."
+     - Launches with remote debugging enabled, no auto-kill, **without** the sandboxed test kernel discoverable. Use this for anything beyond "does it start."
+   * - ``boot-debug-python``
+     - Same as ``boot-debug``, but with the sandboxed test kernel (see below) discoverable via ``JUPYTER_PATH`` -- lets you test with and without local Python-kernel discovery. Pulls in ``python-kernel-register`` automatically.
    * - ``build-all``
      - The whole pipeline above, through ``boot-smoke-test`` -- i.e. ``build`` plus a launch. Note this means ``build-all`` *does* pop up the GUI; use ``build`` instead if you don't want that yet.
 
@@ -401,6 +499,33 @@ Standalone diagnostics
      - What it does
    * - ``debug-shell-env``
      - Tests ``shell-env`` (used by ``prepare-env.ts`` to inherit the user's login-shell ``PATH``) in isolation, with a self-contained timeout.
+
+Local Python kernel testing (sandboxed, optional)
+-----------------------------------------------------
+
+Runs in its own pixi environment (``kernel-test``, added on top of the
+base toolchain -- the main build environment gains no Python dependency
+from this). Registers a fully-isolated, throwaway test kernel purely to
+verify local kernel discovery/execution works at all -- **not** a kernel
+meant for real use, and never visible outside this project (see
+``Using nteract-classic with real kernels`` above for how to register a
+real one). Every relevant Jupyter env var (``JUPYTER_PATH``,
+``JUPYTER_CONFIG_DIR``, ``JUPYTER_DATA_DIR``, ``JUPYTER_RUNTIME_DIR``,
+``IPYTHONDIR``) is redirected into ``.jupyter-sandbox/`` inside this repo;
+nothing outside it is ever read or written. Requires ``-e kernel-test`` on
+the command line, e.g. ``pixi run -e kernel-test python-kernel-register``.
+
+.. list-table::
+   :header-rows: 1
+
+   * - Task
+     - What it does
+   * - ``python-kernel-register``
+     - Registers the sandboxed test kernel via ``ipykernel install --prefix=...`` (never ``--user``), and confirms nothing leaked into ``~/Library/Jupyter/kernels``.
+   * - ``python-kernel-verify-discovery``
+     - Confirms ``kernelspecs.findAll()`` -- the exact mechanism ``kernel-specs.ts`` uses -- discovers the sandboxed kernel via ``JUPYTER_PATH`` alone, and that both the kernelspec location and the interpreter path are fully sandbox-scoped.
+   * - ``python-kernel-clean``
+     - Removes the sandbox entirely.
 
 zeromq6 / ``jmp`` regression probe
 ---------------------------------------
@@ -450,13 +575,21 @@ took a great deal of iteration to get right.
 Known limitations / next steps
 ==================================
 
-- Verified end-to-end with the bundled ``ijavascript`` (Node.js) kernel
-  only, which exercises ``jp-kernel``'s *server*-side socket usage
-  (``bindSync``, ``router``/``pub``/``rep``). A local Python kernel and a
-  remote kernel launched via ``sshpyk`` -- the original motivating use
-  case -- exercise only the simpler, already-independently-proven
-  *client*-side path (``connect``, ``dealer``/``sub``), but have not yet
-  been tested with a real kernel on the other end.
+- **Local kernel execution verified with both the bundled ``ijavascript``
+  (Node.js) kernel and a real, independent Python kernel (``ipykernel``,
+  via the sandboxed ``python-kernel-*`` tasks and ``boot-debug-python``)**,
+  end to end -- code actually executes and returns real output through
+  both. The ``ipykernel`` test is the stronger of the two: unlike
+  ``ijavascript``'s ``jp-kernel``, which shares the exact ``jmp`` compat
+  shim this repo wrote, ``ipykernel`` uses ``pyzmq``, a completely
+  independent, unmodified, real-world kernel implementation. That
+  specifically exercises the shim's simpler client-only path
+  (``connect``, ``dealer``/``sub``) against genuine third-party code --
+  the same shape ``sshpyk`` needs.
+- ``sshpyk`` itself (a real remote kernel over SSH) is documented above
+  with concrete setup steps, but has not yet been tested end-to-end in
+  this repo -- the original motivating use case for this whole project,
+  and the natural next thing to verify.
 - No ``electron-builder`` packaging into a distributable ``.app`` has been
   attempted yet -- everything so far runs via ``electron .`` in dev mode.
 - **Linux portability has been assessed but not attempted.** Most of the

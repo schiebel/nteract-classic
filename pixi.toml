@@ -26,6 +26,18 @@ coreutils = "*"
 ninja = "*"
 zeromq = "*"          # conda-forge libzmq -- for ZMQ_SHARED=true, sidesteps zeromq6's broken vcpkg pin
 
+[feature.kernel-test.dependencies]
+python = "3.11.*"     # matches the base [dependencies] pin (needed there for node-gyp) -- introducing a second, different python constraint is what caused the solver conflict
+ipykernel = "*"
+
+[environments]
+kernel-test = { features = ["kernel-test"] }
+
+[feature.kernel-test.tasks]
+python-kernel-register = "bash scripts/py-00-register-kernel.sh"
+python-kernel-verify-discovery = { cmd = "bash scripts/py-10-verify-discovery.sh", depends-on = ["python-kernel-register"] }
+python-kernel-clean = "bash scripts/py-99-clean.sh"
+
 [tasks]
 
 # ==========================================================================
@@ -68,6 +80,8 @@ boot-smoke-test = { cmd = "bash scripts/99-boot-smoke-test.sh", depends-on = ["w
 # auto-kill. Open http://localhost:9222 in Chrome to attach DevTools to
 # the main window (index.html) or splash (splash.html). Ctrl+C when done.
 boot-debug = { cmd = "bash scripts/99b-boot-debug.sh", depends-on = ["webpack-build"] }
+
+boot-debug-python = { cmd = "bash scripts/99c-boot-debug-python.sh", depends-on = ["webpack-build", "python-kernel-register"] }
 
 # Build only, no launch -- useful while iterating on a fix without a GUI
 # window popping up (and possibly crashing) on every single run.
