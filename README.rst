@@ -6,8 +6,8 @@ nteract-classic
     kept building on current platforms.
 
 **Current status:** verified working on Apple Silicon macOS (``osx-arm64``)
-only. See `Known limitations / next steps`_ for a Linux portability
-assessment.
+and Linux (``linux-64``) -- see `5. Linux support`_ below for what that
+verification actually covers.
 
 This repository is a `pixi <https://pixi.sh>`_-managed build harness that
 revives `nteract <https://nteract.io>`_ ``0.28.0`` -- the last version of
@@ -22,7 +22,8 @@ new runtime engine called ``runtimed``, and no longer talks to Jupyter
 kernels the traditional way. nteract ``0.28`` is the last version that does,
 which makes it useful as a lightweight desktop client for testing Jupyter
 kernels directly -- including remote kernels launched via `sshpyk
-<https://github.com/casangi/sshpyk>`_.
+<https://github.com/casangi/sshpyk>`_, confirmed working end to end (see
+`Using nteract-classic with real kernels`_ below).
 
 The problem: nteract ``0.28`` was built against **Electron 7**, which
 predates Apple Silicon support entirely (Electron added ``arm64`` macOS
@@ -124,7 +125,7 @@ load non-context-aware native modules in a renderer process at all**
 ``zeromq`` directly in the renderer. There is no flag or workaround for
 this in any Electron 11+; it is a hard, permanent wall, and it is **not**
 architecture-specific -- it applies to any modern Electron on any
-platform.
+platform, confirmed on both macOS and Linux in this repo.
 
 Separately, and independently: ``zeromq@5`` also cannot be *compiled*
 against Node >= 21's V8 headers at all, due to a V8 embedder API change
@@ -177,18 +178,94 @@ Building zeromq 6 itself required three more independent fixes, all in
   latest ``6.6.0`` release). ``zmq_shared=true`` skips vcpkg entirely and
   uses a system ``libzmq`` instead, found via ``pkg-config`` -- provided
   by the ``zeromq`` conda-forge package in this project's own
-  ``pixi.toml``, not a separately-installed Homebrew dependency.
+  ``pixi.toml``, not a separately-installed Homebrew dependency. This fix
+  is platform-independent and was needed identically on Linux.
 - ``macosx_deployment_target=11.0`` -- zeromq 6's own ``CMakeLists.txt``
   passes a string (``"10.15"``) as the default to CMake's ``option()``,
   which is boolean-only. CMake silently coerces this to ``OFF``, which
   then reaches clang literally as ``-mmacosx-version-min=OFF``. ``11.0``
   (Big Sur) is used as an explicit override -- also a deliberately correct
   floor, since no Apple Silicon Mac ever shipped with an earlier macOS.
-  (This specific fix is macOS-only and would not apply on Linux.)
+  This entire ``option()`` block sits inside ``if(APPLE)`` in zeromq's own
+  ``CMakeLists.txt`` -- confirmed genuinely inert on Linux, not just
+  assumed harmless, so it's left unconditional in ``.npmrc`` on both
+  platforms.
 - ``build_from_source=true`` -- forces the from-source path rather than
   attempting (and failing) to fetch a prebuilt binary.
 
-5. Miscellaneous toolchain-age fixes
+5. Linux support
+-------------------
+
+Verified on a specific target -- a shared compute-cluster node running a
+RHEL/Rocky-family distribution -- not exhaustively across every Linux
+distro. The mechanisms below are general, but "verified on Linux" here
+means "verified on this one configuration," the same calibration this
+project has tried to apply everywhere else.
+
+**Platform declaration.** ``pixi.toml``'s ``platforms`` list includes both
+``osx-arm64`` and ``linux-64``; pixi solves and locks each independently.
+Every package already in the base ``[dependencies]`` table (``nodejs``,
+``yarn``, ``python``, ``cmake``, ``make``, ``pkg-config``, ``clang``,
+``clangxx``, ``git``, ``coreutils``, ``ninja``, ``zeromq``) resolved on
+``linux-64`` with no changes needed -- if anything, conda-forge's Linux
+builds tend to be more reliably available than its ``osx-arm64`` ones.
+
+**GTK/NSS/X11 runtime libraries.** Electron on Linux needs a handful of
+system GUI libraries present at runtime to launch at all -- this is a
+generic, extremely common category of failure for *any* Electron app on
+Linux (``error while loading shared libraries: libnss3.so: ...``), not
+specific to this project. Rather than requiring these as a separate,
+manual, outside-of-pixi system-package install, they're provided as
+ordinary conda-forge packages, scoped so they never affect the macOS
+build::
+
+    [target.linux-64.dependencies]
+    gtk3 = "*"
+    nss = "*"
+    xorg-libxscrnsaver = "*"
+    xorg-libxtst = "*"
+    at-spi2-core = "*"
+    libuuid = "*"
+    libsecret = "*"
+    patchelf = "*"
+
+**RPATH, not ``LD_LIBRARY_PATH``.** Electron's own binary is fetched
+pre-built (from Electron's own CI, not compiled by conda-forge), so it has
+no built-in awareness of the pixi environment's library path. The obvious
+fix -- setting ``LD_LIBRARY_PATH`` before launching Electron -- was
+deliberately **not** used: it's a process-wide environment variable,
+inherited by every child process Electron spawns, including launched
+Jupyter kernels. A kernel running against a completely different
+Python/conda/mamba environment would inherit the pixi environment's NSS/
+GTK library path too, risking exactly the kind of cross-environment
+library contamination this project went to real lengths to avoid
+elsewhere (see the sandboxed kernel-testing work in `Using nteract-classic
+with real kernels`_). RPATH, baked directly into Electron's own ELF
+binaries via ``patchelf --add-rpath``, only ever affects Electron's own
+dynamic linking -- it's a property of the file, not the environment, so
+it never propagates to a spawned kernel process. It also survives into a
+future ``electron-builder``-packaged ``.app``, where there would be no
+pixi script around to set an env var before launch at all.
+
+The patch is applied once, right after Electron's binary is downloaded
+(``scripts/93-patch-electron-rpath-linux.sh``, called from
+``scripts/92-install-electron-runtime.sh`` and the two Electron-launching
+probe scripts), via ``patchelf --add-rpath "$CONDA_PREFIX/lib"`` applied
+to every file under Electron's ``dist/`` directory (non-ELF files --
+locale data, ``.pak`` resources -- are skipped silently; the loop is a bit
+slow given the sheer file count, but only runs once per fresh install).
+Confirmed to append to Electron's own existing ``$ORIGIN`` rpath entry
+rather than replacing it::
+
+    $ patchelf --print-rpath node_modules/electron/dist/electron
+    $ORIGIN:/path/to/.pixi/envs/default/lib
+
+**End-to-end verification.** Beyond the app simply launching, a real
+kernel (the bundled ``ijavascript``/Node.js kernel) was executed
+successfully on Linux, the same bar applied on macOS -- not just "the
+window opened," but real code producing real output.
+
+6. Miscellaneous toolchain-age fixes
 --------------------------------------
 
 Two more fixes, unrelated to Electron or zeromq specifically, just other
@@ -209,8 +286,12 @@ Prerequisites
 =============
 
 - `pixi <https://pixi.sh>`_ installed
-- Apple Silicon Mac (this ``pixi.toml`` currently targets ``osx-arm64``
-  only -- see `Known limitations / next steps`_ for Linux)
+- Apple Silicon macOS, or a Linux ``x86_64`` machine (this ``pixi.toml``
+  targets ``osx-arm64`` and ``linux-64``)
+- On Linux specifically: an actual display available at launch time
+  (a normal desktop session, or something like ``Xvfb`` on a headless
+  machine) -- the GTK/NSS library work above gets Electron's binary to
+  *link* correctly, but it still needs somewhere to render a window
 
 Quick start
 ===========
@@ -250,12 +331,12 @@ Registering a local kernel, the standard way
 
 If you've used JupyterLab, classic Notebook, or VS Code's Jupyter support
 before, you very likely already have kernels registered in the standard
-per-user location (``~/Library/Jupyter/kernels`` on macOS), from whichever
-environment manager you used to install them -- conda, mamba, pip, pixi,
+per-user location (``~/Library/Jupyter/kernels`` on macOS,
+``~/.local/share/jupyter/kernels`` on Linux), from whichever environment
+manager you used to install them -- conda, mamba, pip, pixi, macports,
 whatever. nteract-classic discovers these automatically, with **no
 project-specific setup at all**: launch it normally (``pixi run
-boot-debug``, or eventually a packaged build) and they'll be in the
-Runtime menu.
+boot-debug``) and they'll be in the Runtime menu.
 
 To register a *new* environment as a kernel, the standard, universal
 command is::
@@ -287,7 +368,7 @@ exactly like a local kernel from any Jupyter frontend's point of view --
 including nteract-classic, without any project-specific integration work
 at all, since it just registers as a normal kernelspec. This was the
 original motivating use case for reviving nteract-classic in the first
-place.
+place, and is **confirmed working end to end**.
 
 Requirements:
 
@@ -373,7 +454,10 @@ Conversely, anything that happens in Electron's **main** process --
 including startup sequencing, the readiness-gate diagnostics below, and
 GPU/renderer-crash notices -- only appears in the terminal running
 ``pixi run boot-debug``, never in the renderer DevTools Console. When in
-doubt about which process something belongs to, check both.
+doubt about which process something belongs to, check both. On Linux,
+this is also where you'll see a routine ``libva error:
+vaGetDriverNameByIndex()...`` line on machines without GPU hardware-video
+drivers -- cosmetic, unrelated to this project, safe to ignore.
 
 Readiness-gate diagnostics
 ----------------------------
@@ -396,7 +480,8 @@ If something in the zeromq6/``jmp`` layer specifically is suspected (rather
 than the app more broadly), the regression probe (``pixi run
 probe-test-jmp-renderer``, or any earlier probe step) reproduces the same
 layer in complete isolation from the rest of the app -- much faster to
-iterate on than the full pipeline.
+iterate on than the full pipeline, and already used to independently
+confirm this layer on both macOS and Linux.
 
 Gotchas learned the hard way
 ================================
@@ -433,6 +518,14 @@ knowing about before they cost you the same debugging cycle they cost here:
   base ``[dependencies]`` produces an unsatisfiable solver conflict, not a
   clear error pointing at the mismatch. If you add a new feature/
   environment, check what the base dependencies already pin first.
+- **Prefer RPATH over ``LD_LIBRARY_PATH`` when a launched process's own
+  children must not inherit the same library search path.**
+  ``LD_LIBRARY_PATH`` is process-wide and inherited by every child
+  process -- for an app that spawns Jupyter kernels running against
+  completely different, unrelated Python environments, that's a real
+  contamination risk, not just a style preference. RPATH baked into the
+  specific binary via ``patchelf`` only ever affects that binary's own
+  dynamic linking. See `5. Linux support`_ above.
 
 Pixi task reference
 ======================
@@ -466,7 +559,7 @@ Run in this order; each depends on the previous.
    * - ``build-zeromq6``
      - Builds zeromq6 directly (bypassing yarn/npm orchestration, to avoid re-triggering unrelated whole-tree rebuilds), confirms the addon and ``jmp`` both load.
    * - ``install-electron-runtime``
-     - Installs the actual Electron 13 runtime binary (separate from header-only rebuild steps -- easy to lose track of, see script comments).
+     - Installs the actual Electron 13 runtime binary (separate from header-only rebuild steps -- easy to lose track of, see script comments). On Linux, also patches RPATH into every file under Electron's ``dist/`` directory (``scripts/93-patch-electron-rpath-linux.sh``) -- a no-op on macOS.
    * - ``webpack-build``
      - Builds both bundles (``lib/webpacked-main.js``, ``lib/app.js``) with the OpenSSL legacy-provider workaround.
 
@@ -533,7 +626,8 @@ zeromq6 / ``jmp`` regression probe
 Fully isolated from the real app -- a separate scratch project
 (``.scratch-v6/``) that verifies the native-module layer on its own.
 Useful for re-checking this specific layer quickly, without running the
-full pipeline above.
+full pipeline above. Already used to independently confirm this layer on
+both macOS and Linux.
 
 .. list-table::
    :header-rows: 1
@@ -575,36 +669,15 @@ took a great deal of iteration to get right.
 Known limitations / next steps
 ==================================
 
-- **Local kernel execution verified with both the bundled ``ijavascript``
-  (Node.js) kernel and a real, independent Python kernel (``ipykernel``,
-  via the sandboxed ``python-kernel-*`` tasks and ``boot-debug-python``)**,
-  end to end -- code actually executes and returns real output through
-  both. The ``ipykernel`` test is the stronger of the two: unlike
-  ``ijavascript``'s ``jp-kernel``, which shares the exact ``jmp`` compat
-  shim this repo wrote, ``ipykernel`` uses ``pyzmq``, a completely
-  independent, unmodified, real-world kernel implementation. That
-  specifically exercises the shim's simpler client-only path
-  (``connect``, ``dealer``/``sub``) against genuine third-party code --
-  the same shape ``sshpyk`` needs.
-- ``sshpyk`` itself (a real remote kernel over SSH) is documented above
-  with concrete setup steps, but has not yet been tested end-to-end in
-  this repo -- the original motivating use case for this whole project,
-  and the natural next thing to verify.
-- No ``electron-builder`` packaging into a distributable ``.app`` has been
-  attempted yet -- everything so far runs via ``electron .`` in dev mode.
-- **Linux portability has been assessed but not attempted.** Most of the
-  work in this repo is Electron-*version* specific rather than
-  architecture-specific, and should carry over unchanged: the entire
-  ``@electron/remote``/``contextIsolation`` migration, and -- notably --
-  the whole zeromq5 -> 6 migration, since zeromq5's fatal flaw (a
-  non-context-aware native module forbidden in a renderer once process
-  reuse became mandatory) applies to *any* modern Electron, not just
-  arm64 builds. Some macOS-specific fixes (the
-  ``MACOSX_DEPLOYMENT_TARGET`` CMake bug, the ``coreutils``/BSD-vs-GNU
-  workarounds) would simply not be needed on Linux. Genuinely untested:
-  whether zeromq6's vcpkg baseline-pin bug reproduces on Linux (suspected
-  yes, since it's a vcpkg tooling-drift issue rather than an OS-specific
-  one -- ``zmq_shared=true`` should route around it regardless), and
-  whether the target Linux environment has the GTK/X11/NSS system
-  libraries Electron needs to actually launch a GUI, which was never a
-  concern on macOS and has not been checked here at all.
+- No ``electron-builder`` packaging into a distributable ``.app`` (macOS)
+  or Linux package has been attempted yet -- everything so far runs via
+  ``electron .`` in dev mode.
+- Linux verification covers one specific configuration (a RHEL/Rocky-family
+  shared cluster node) -- not exhaustively tested across distros. The
+  mechanisms involved (conda-forge GTK/NSS packages, RPATH patching) are
+  general, not tied to that specific distro, but that's reasoning, not a
+  second confirmed data point.
+- See ``CHANGELOG.md``, ``CONTRIBUTING.md``, and ``TROUBLESHOOTING.md``
+  for, respectively: a dated record of what's been done, conventions to
+  follow when extending this project, and a quick lookup table for
+  specific error messages encountered so far.
