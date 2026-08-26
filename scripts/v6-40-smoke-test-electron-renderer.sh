@@ -12,6 +12,8 @@ if [ ! -d node_modules/electron ]; then
   npm install --no-save "electron@${TARGET_ELECTRON_VERSION}"
 fi
 
+bash "${PIXI_PROJECT_ROOT}/scripts/93-patch-electron-rpath-linux.sh" "$(pwd)/node_modules/electron/dist"
+
 cat > renderer-test.html <<'EOF'
 <!DOCTYPE html>
 <html><body>

@@ -3,7 +3,7 @@ name = "nteract-0.28-arm64"
 version = "0.1.0"
 description = "Toolchain + staged verification for reviving nteract 0.28 on Apple Silicon"
 channels = ["conda-forge"]
-platforms = ["osx-arm64"]
+platforms = ["osx-arm64", "linux-64"]
 
 [activation.env]
 CC = "clang"
@@ -25,6 +25,16 @@ git = "*"
 coreutils = "*"
 ninja = "*"
 zeromq = "*"          # conda-forge libzmq -- for ZMQ_SHARED=true, sidesteps zeromq6's broken vcpkg pin
+
+[target.linux-64.dependencies]
+gtk3 = "*"
+nss = "*"
+xorg-libxscrnsaver = "*"
+xorg-libxtst = "*"
+at-spi2-core = "*"
+libuuid = "*"
+libsecret = "*"
+patchelf = "*"
 
 [feature.kernel-test.dependencies]
 python = "3.11.*"     # matches the base [dependencies] pin (needed there for node-gyp) -- introducing a second, different python constraint is what caused the solver conflict

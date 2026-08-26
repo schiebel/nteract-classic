@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
+: "${PIXI_PROJECT_ROOT:?}"
 : "${REPO_DIR:?}"
 cd "${REPO_DIR}/applications/desktop"
 
@@ -19,3 +20,5 @@ fi
 test -f node_modules/electron/path.txt && \
   echo "OK: Electron runtime installed" || \
   { echo "FAIL: node_modules/electron/path.txt still missing"; exit 1; }
+
+bash "${PIXI_PROJECT_ROOT}/scripts/93-patch-electron-rpath-linux.sh" "$(pwd)/node_modules/electron/dist"
